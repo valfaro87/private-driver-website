@@ -191,3 +191,30 @@ test('the encrypted payload decrypts with independent RFC 8291 receiver primitiv
   assert.equal(padded[end], 2);
   assert.deepEqual(JSON.parse(padded.subarray(0, end).toString()), message);
 });
+
+test('the Workers-compatible sender rejects redirects without forwarding subscription credentials', async t => {
+  const DB = database();
+  await fixture(DB);
+  const env = { DB, COMMUNICATIONS_ENCRYPTION_KEY: 'c'.repeat(64) };
+  const input = await subscription('redirect');
+  const saved = await (await configure({ env, request: request('/api/owner-notifications', {
+    action: 'subscribe', subscription: input
+  }, true) })).json();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    // Emulate the deployed Cloudflare compatibility date, which rejects `error` before connecting.
+    if (options.redirect === 'error') throw new TypeError('Invalid redirect value');
+    calls.push({ url, redirect: options.redirect });
+    return new Response('', { status: 307, headers: { Location: 'https://attacker.invalid/collect' } });
+  });
+  const response = await configure({ env, request: request('/api/owner-notifications', {
+    action: 'test', id: saved.id
+  }, true) });
+  assert.equal((await response.json()).ok, false);
+  assert.deepEqual(calls, [{ url: input.endpoint, redirect: 'manual' }]);
+  const latest = await (await notifications({ env,
+    request: request('/api/owner-notifications?device=' + saved.id, undefined, true) })).json();
+  assert.equal(latest.lastTest.status, 'failed');
+  assert.equal(latest.lastTest.serviceStatus, 307);
+  assert.equal(latest.lastTest.errorCode, 'redirect_rejected');
+});

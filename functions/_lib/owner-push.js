@@ -173,14 +173,17 @@ export async function drainOwnerPush(env) {
       }, subscription, { subject: "mailto:mvbriofficial@gmail.com", publicKey: keys.public_key, privateKey });
       stage = "connection";
       const response = await fetch(subscription.endpoint, {
-        ...request, redirect: "error", signal: AbortSignal.timeout(10000)
+        // The deployed Workers compatibility date supports manual redirect handling.
+        // Never forward the signed request to a redirect destination.
+        ...request, redirect: "manual", signal: AbortSignal.timeout(10000)
       });
       serviceStatus = response.status;
       if (!response.ok) {
         // Keep only a provider's short error identifier, never its raw response or credentials.
         let reason;
         try { reason = (await response.json()).reason; } catch {}
-        errorCode = typeof reason === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(reason)
+        errorCode = response.status >= 300 && response.status < 400 ? 'redirect_rejected' :
+          typeof reason === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(reason)
           ? reason : 'HTTP_' + response.status;
       }
       if (response.status === 404 || response.status === 410) {
