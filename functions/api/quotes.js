@@ -1,5 +1,7 @@
 
 import { json, ownerSession, sameOrigin } from "../_lib/auth.js";
+import { excludeStoredBookings } from "../_lib/booking-storage.js";
+import { excludeArchivedQuotes } from "../_lib/quote-archive.js";
 
 const clean = (value, max = 500) =>
   String(value ?? "").trim().replace(/\u0000/g, "").slice(0, max);
@@ -11,6 +13,8 @@ export async function onRequestGet({ request, env }) {
   }
 
   try {
+    const bookingFilter = await excludeStoredBookings(env.DB);
+    const quoteFilter = await excludeArchivedQuotes(env.DB);
     const result = await env.DB.prepare(`
       SELECT
         b.reference AS booking_reference,
@@ -38,6 +42,8 @@ export async function onRequestGet({ request, env }) {
       LEFT JOIN ride_quotes q
         ON q.booking_reference = b.reference
         AND q.status IN ('draft', 'issued', 'accepted')
+        ${quoteFilter}
+      WHERE 1 = 1 ${bookingFilter}
       ORDER BY b.created_at DESC
       LIMIT 500
     `).all();

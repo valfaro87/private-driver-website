@@ -45,7 +45,9 @@
     <div class="stat"><small>Declined / Cancelled</small><strong id="count-declined">0</strong></div>
   </div>
   <div class="toolbar">
-    <label for="filter">Show</label>
+    <label for="bookingView">Requests</label>
+    <select id="bookingView"><option value="current">Current requests</option><option value="archived">Archived requests</option><option value="trash">Trash</option></select>
+    <label for="filter">Status</label>
     <select id="filter"><option value="">All bookings</option><option value="new">New requests</option><option value="confirmed">Confirmed</option><option value="contacted">Contacted</option><option value="declined">Declined</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select>
     <button class="btn ghost" id="refreshBtn" type="button">Refresh</button>
     <a class="btn ghost" href="#quoteHistoryPanel">Ride quotes</a>
@@ -114,12 +116,13 @@
 </section>
 <section id="quoteHistoryPanel" class="panel hidden">
   <h2>Ride quotes</h2>
-  <p>Archive old or test quotes to move them out of your current list. You can restore them anytime.</p>
+  <p>Archive quotes to save them for later. Deleted quotes go to Trash and can be restored.</p>
   <div class="toolbar">
     <label for="quoteHistoryView">Show</label>
     <select id="quoteHistoryView">
       <option value="current">Current quotes</option>
       <option value="archived">Archived quotes</option>
+      <option value="trash">Trash</option>
     </select>
     <button id="refreshQuoteHistoryBtn" class="btn ghost" type="button">Refresh quotes</button>
   </div>
@@ -256,9 +259,11 @@
 const loginPanel=document.getElementById('loginPanel'), dashboard=document.getElementById('dashboard');
 const loginStatus=document.getElementById('loginStatus'), dashStatus=document.getElementById('dashStatus');
 const list=document.getElementById('bookingList'), logoutBtn=document.getElementById('logoutBtn');
+const bookingView=document.getElementById('bookingView');
 const statuses=['new','confirmed','declined','contacted','completed','cancelled'];
 const labels={new:'New',confirmed:'Confirmed',declined:'Declined',contacted:'Contacted',completed:'Completed',cancelled:'Cancelled'};
 let allBookings=[];
+let bookingLoadRequest=0;
 // Keep route results only in the current page, never in persistent browser storage.
 const mileageResults = new Map();
 const mileagePending = new Map();
@@ -328,6 +333,8 @@ function showDashboard(show){
   logoutBtn.textContent='Sign out';
   if (!show) {
     mileageGeneration++;mileageResults.clear();allBookings=[];
+    bookingLoadRequest++;
+    bookingView.value='current';
     list.replaceChildren();updateCounts([]);
     document.getElementById('quoteBooking').replaceChildren();
     document.getElementById('ownerReviewsList').replaceChildren();
@@ -377,6 +384,40 @@ function showDashboard(show){
 }
 function safeText(value){return String(value??'');}
 function make(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)el.textContent=text;return el;}
+function storageActions(kind, reference, folder) {
+  const actions = make('div', 'actions');
+  const status = make('span', 'status');
+  status.setAttribute('role', 'status');
+  const choices = folder === 'trash' ? ['restore'] : folder === 'archived' ? ['restore', 'delete'] : ['archive', 'delete'];
+  for (const action of choices) {
+    const label = action[0].toUpperCase() + action.slice(1);
+    const button = make('button', action === 'delete' ? 'btn danger' : 'btn ghost', label);
+    button.type = 'button';
+    button.setAttribute('aria-label', label + ' ' + kind + ' ' + reference);
+    button.addEventListener('click', async () => {
+      for (const control of actions.querySelectorAll('button')) control.disabled = true;
+      status.textContent = 'Saving…';
+      try {
+        await api(kind === 'request' ? '/api/owner-bookings' : '/api/owner-quotes', {
+          method: 'PATCH',
+          body: JSON.stringify({ reference, action })
+        });
+        if (!ownerActive) return;
+        const ending = { archive: ' archived.', delete: ' moved to Trash. Use Restore to bring it back.', restore: ' restored to Current.' };
+        const message = reference + ending[action];
+        await Promise.all([loadBookings(), loadQuoteBookings(), loadQuoteHistory(kind === 'quote' ? message : '')]);
+        if (ownerActive && kind === 'request') dashStatus.textContent = message;
+      } catch (error) {
+        if (ownerActive) status.textContent = error.message;
+      } finally {
+        for (const control of actions.querySelectorAll('button')) control.disabled = false;
+      }
+    });
+    actions.append(button);
+  }
+  actions.append(status);
+  return actions;
+}
 function card(b){
   const article=make('article','booking');
   const head=make('div','bookinghead');
@@ -461,7 +502,7 @@ function card(b){
   const mileageLine = make('div', 'status');
   mileageLine.dataset.mileageReference = b.reference;
   const mileage = mileageResults.get(mileageKey(b));
-  mileageLine.textContent = mileage?.message || 'Driving mileage: waiting to calculate…';
+  mileageLine.textContent = mileage?.message || (b.storage_folder ? 'Mileage can be calculated after restoring this request.' : 'Driving mileage: waiting to calculate…');
   article.append(mileageLine);
 
   const details=make('div','details');
@@ -489,8 +530,9 @@ function card(b){
   });
   const email=make('a','btn ghost','Email customer');email.href='mailto:'+encodeURIComponent(b.email)+'?subject='+encodeURIComponent('Your MVBRI ride request '+b.reference);
   const call=make('a','btn ghost','Call customer');call.href='tel:'+b.phone.replace(/[^\d+]/g,'');
-  actions.append(select,save,email,call);article.append(actions);
-  if (b.status === 'completed') {
+  actions.append(select,save,email,call);
+  if (b.storage_folder !== 'trash') article.append(actions);
+  if (b.status === 'completed' && b.storage_folder !== 'trash') {
     const invite = make('button','btn ghost','Create review invitation');invite.type='button';
     const inviteStatus=make('div','status');inviteStatus.setAttribute('role','status');
     const inviteLink=make('input');inviteLink.type='url';inviteLink.readOnly=true;inviteLink.hidden=true;
@@ -508,6 +550,7 @@ function card(b){
     article.append(invite,inviteLink,inviteStatus);
   }
 
+  article.append(storageActions('request', b.reference, b.storage_folder));
   return article;
 }
 function updateCounts(bookings){
@@ -517,20 +560,22 @@ function updateCounts(bookings){
   document.getElementById('count-declined').textContent=bookings.filter(b=>['declined','cancelled'].includes(b.status)).length;
 }
 async function loadBookings(){
+  const generation=++bookingLoadRequest;
+  const view=bookingView.value;
   dashStatus.textContent='Loading reservations…';list.replaceChildren();
   try{
-    const data=await api('/api/bookings');
-    if (!ownerActive) return;
+    const data=await api('/api/bookings?view='+view);
+    if (!ownerActive || generation!==bookingLoadRequest) return;
     allBookings=data.bookings||[];updateCounts(allBookings);
     const filter=document.getElementById('filter').value;
     const shown=filter?allBookings.filter(b=>b.status===filter):allBookings;
     if(!shown.length)list.append(make('div','empty','No bookings to show.'));
     else shown.forEach(b=>list.append(card(b)));
     dashStatus.textContent=shown.length+' booking(s) shown. Up to 500 most recent records are loaded.';
-    calculateAllMileage(allBookings);
+    if(view==='current')calculateAllMileage(allBookings);
   }catch(e){
     if(e.status===401){showDashboard(false);loginStatus.textContent='Your session expired. Please sign in again.';}
-    else dashStatus.textContent=e.message;
+    else if(ownerActive && generation===bookingLoadRequest)dashStatus.textContent=e.message;
   }
 }
 document.getElementById('loginForm').addEventListener('submit',async e=>{
@@ -550,6 +595,7 @@ document.getElementById('filter').addEventListener('change',()=>{
   else shown.forEach(b=>list.append(card(b)));
   dashStatus.textContent=shown.length+' booking(s) shown.';
 });
+bookingView.addEventListener('change',()=>loadBookings());
 logoutBtn.addEventListener('click',async()=>{
   let signedOut = false;
   try{await api('/api/auth/logout',{method:'POST',body:'{}'});signedOut=true;}catch{}
@@ -643,28 +689,9 @@ function quoteHistoryCard(quote) {
   head.append(make('strong', '', quote.reference + ' · ' + quote.name), make('span', 'pill', quote.status));
   const amount = quote.final_fare_cents === null ? 'Fare unavailable' : balanceMoney(quote.final_fare_cents / 100);
   const created = new Date(quote.created_at).toLocaleDateString();
-  const archived = Boolean(quote.archived_at);
-  const actionText = archived ? 'Restore' : 'Archive';
-  const action = make('button', 'btn ghost', actionText);
-  action.type = 'button';
-  action.setAttribute('aria-label', actionText + ' quote ' + quote.reference);
-  action.addEventListener('click', async () => {
-    action.disabled = true;
-    try {
-      await api('/api/owner-quotes', {
-        method: 'PATCH',
-        body: JSON.stringify({ reference: quote.reference, archived: !archived })
-      });
-      if (!ownerActive) return;
-      const message = quote.reference + (archived ? ' restored.' : ' archived.');
-      await Promise.all([loadQuoteHistory(message), loadBookings()]);
-    } catch (error) {
-      if (ownerActive) quoteHistoryStatus.textContent = error.message;
-    } finally {
-      action.disabled = false;
-    }
-  });
-  article.append(head, make('p', 'notes', quote.booking_reference + ' · ' + amount + ' · Created ' + created), action);
+  const folder = quote.deleted_at ? 'trash' : quote.archived_at ? 'archived' : 'current';
+  article.append(head, make('p', 'notes', quote.booking_reference + ' · ' + amount + ' · Created ' + created),
+    storageActions('quote', quote.reference, folder));
   return article;
 }
 
@@ -681,7 +708,7 @@ async function loadQuoteHistory(message = '') {
     quoteHistoryList.replaceChildren(...quotes.map(quoteHistoryCard));
     quoteHistoryStatus.textContent = message || (quotes.length
       ? quotes.length + (quotes.length === 1 ? ' quote' : ' quotes')
-      : (view === 'archived' ? 'No archived quotes.' : 'No current quotes.'));
+      : ({current: 'No current quotes.', archived: 'No archived quotes.', trash: 'No quotes in Trash.'}[view]));
   } catch (error) {
     if (ownerActive && generation === quoteHistoryRequest) quoteHistoryStatus.textContent = error.message;
   }

@@ -1,6 +1,7 @@
 import {json,ownerSession,sameOrigin,sha256Hex} from '../_lib/auth.js';
 import {BUSINESS_PHONE,deliveryConfiguration,normalizePhone,wakeCommunications} from '../_lib/communications.js';
 import {encryptMessage,decryptMessage} from '../_lib/communications-crypto.js';
+import { excludeStoredBookings } from '../_lib/booking-storage.js';
 
 async function authorize(request,env){if(!env.DB)return json({error:'Customer messaging is unavailable.'},503);if(!await ownerSession(request,env))return json({error:'Please sign in as the owner.'},401);}
 async function customer(env,reference){return env.DB.prepare(`SELECT b.reference,b.name,b.phone,p.channel,p.sms_consent FROM bookings b LEFT JOIN booking_contact_preferences p ON p.booking_reference=b.reference WHERE b.reference=?`).bind(reference).first();}
@@ -10,7 +11,8 @@ export async function onRequestGet({request,env}){
  const rejected=await authorize(request,env);if(rejected)return rejected;
  try{
   const config=await deliveryConfiguration(env);
-  const bookings=(await env.DB.prepare(`SELECT b.reference,b.name,b.phone,p.channel,p.sms_consent FROM bookings b LEFT JOIN booking_contact_preferences p ON p.booking_reference=b.reference ORDER BY b.created_at DESC LIMIT 500`).all()).results||[];
+  const bookingFilter=await excludeStoredBookings(env.DB);
+  const bookings=(await env.DB.prepare(`SELECT b.reference,b.name,b.phone,p.channel,p.sms_consent FROM bookings b LEFT JOIN booking_contact_preferences p ON p.booking_reference=b.reference WHERE 1=1 ${bookingFilter} ORDER BY b.created_at DESC LIMIT 500`).all()).results||[];
   const rows=(await env.DB.prepare(`SELECT id,booking_reference,channel,destination,status,delivery_status,error_code,created_at FROM customer_messages ORDER BY created_at DESC LIMIT 50`).all()).results||[];
   return json({businessNumber:BUSINESS_PHONE,smsAvailable:config.smsAvailable,emailAvailable:config.emailAvailable,mode:config.mode,
    customers:bookings.map(b=>({reference:b.reference,name:b.name,phone:normalizePhone(b.phone),textConsent:eligible(b)})),messages:rows});

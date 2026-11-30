@@ -1,6 +1,7 @@
 import { json, ownerSession, sameOrigin } from "../_lib/auth.js";
 import {validatePreference,preferenceStatement,notificationStatement,wakeCommunications} from '../_lib/communications.js';
 import { excludeArchivedQuotes } from "../_lib/quote-archive.js";
+import { bookingStorageExists } from "../_lib/booking-storage.js";
 
 const clean = (value, max = 500) =>
   String(value ?? "").trim().replace(/\u0000/g, "").slice(0, max);
@@ -416,6 +417,10 @@ export async function onRequestGet({ request, env }) {
 
   const url = new URL(request.url);
   const status = clean(url.searchParams.get("status") || "", 20);
+  const view = url.searchParams.get("view") || "current";
+  if (!["current", "archived", "trash"].includes(view)) {
+    return json({ error: "Choose a valid request view." }, 400);
+  }
 
   const allowed = [
     "new", "confirmed", "declined",
@@ -424,6 +429,11 @@ export async function onRequestGet({ request, env }) {
 
   try {
     const archiveFilter = await excludeArchivedQuotes(env.DB);
+    const hasStorage = await bookingStorageExists(env.DB);
+    if (view !== "current" && !hasStorage) return json({ bookings: [] });
+    const folderFilter = view === "current" ? "s.booking_reference IS NULL" : "s.folder = ?";
+    const values = view === "current" ? [] : [view];
+    if (status && allowed.includes(status)) values.push(status);
     const query = `
       SELECT
         b.reference,
@@ -443,6 +453,7 @@ export async function onRequestGet({ request, env }) {
         b.updated_at,
         b.tip_amount,
         b.tip_recorded_at,
+        ${hasStorage ? "s.folder" : "NULL"} AS storage_folder,
 
         (
           SELECT q.reference
@@ -465,8 +476,10 @@ export async function onRequestGet({ request, env }) {
         ) AS accepted_quote_fare_cents
 
       FROM bookings b
+      ${hasStorage ? "LEFT JOIN owner_booking_storage s ON s.booking_reference = b.reference" : ""}
+      WHERE ${hasStorage ? folderFilter : "1 = 1"}
       ${status && allowed.includes(status)
-        ? "WHERE b.status = ?"
+        ? "AND b.status = ?"
         : ""}
       ORDER BY b.created_at DESC
       LIMIT 500
@@ -474,9 +487,7 @@ export async function onRequestGet({ request, env }) {
 
     const statement = env.DB.prepare(query);
 
-    const result = status && allowed.includes(status)
-      ? await statement.bind(status).all()
-      : await statement.all();
+    const result = await statement.bind(...values).all();
 
     return json({ bookings: result.results || [] });
   } catch (error) {
