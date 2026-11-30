@@ -2,6 +2,7 @@ import { json, ownerSession, sameOrigin } from "../_lib/auth.js";
 import {validatePreference,preferenceStatement,notificationStatement,wakeCommunications} from '../_lib/communications.js';
 import { excludeArchivedQuotes } from "../_lib/quote-archive.js";
 import { bookingStorageExists } from "../_lib/booking-storage.js";
+import { wakeOwnerPush } from "../_lib/owner-push.js";
 
 const clean = (value, max = 500) =>
   String(value ?? "").trim().replace(/\u0000/g, "").slice(0, max);
@@ -397,6 +398,7 @@ try {
     );
     const notice=await notificationStatement(env,reference,'booking_received','booking:'+reference,{},{preference});
     await env.DB.batch([insert,preferenceStatement(env,reference,preference),notice].filter(Boolean));
+    await wakeOwnerPush(context, reference);
     await wakeCommunications(context);
  
     return json({ ok: true, reference,contactPreference:preference.channel }, 201);

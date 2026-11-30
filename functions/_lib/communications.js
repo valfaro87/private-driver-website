@@ -2,6 +2,7 @@ import {sha256Hex} from './auth.js';
 import {hasCommunicationsKey,encryptMessage,decryptMessage,linkToken} from './communications-crypto.js';
 import {queuePaymentNotices,fareState} from './postride.js';
 import {logoBase64} from './brand-logo.js';
+import {drainOwnerPush} from './owner-push.js';
 
 export const BUSINESS_PHONE='+13465575796';
 export const CONSENT_VERSION='mvbri-updates-v1';
@@ -159,7 +160,7 @@ export async function drainMessages(env,limit=3){
   }
  }
 }
-export async function processCommunications(env){if((await deliveryConfiguration(env)).mode==='off')return;await queuePaymentNotices(env,notificationStatement,customerOrigin(env));await stageNotifications(env);await drainMessages(env);}
+export async function processCommunications(env){await drainOwnerPush(env).catch(()=>console.error('Owner notification delivery needs review.'));if((await deliveryConfiguration(env)).mode==='off')return;await queuePaymentNotices(env,notificationStatement,customerOrigin(env));await stageNotifications(env);await drainMessages(env);}
 export function wakeCommunications(context){
  if(!context.env.DB||!hasCommunicationsKey(context.env))return;
  const task=processCommunications(context.env).catch(()=>console.error('Customer message processing needs review.'));

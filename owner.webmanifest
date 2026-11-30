@@ -1,0 +1,25 @@
+{
+  "id": "/owner",
+  "name": "MVBRI Owner",
+  "short_name": "MVBRI Owner",
+  "description": "Manage MVBRI ride requests and receive new-request notifications.",
+  "start_url": "/owner?from=homescreen",
+  "scope": "/owner",
+  "display": "standalone",
+  "background_color": "#101010",
+  "theme_color": "#000000",
+  "icons": [
+    {
+      "src": "/assets/owner-app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -4,6 +4,9 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#000000">
+<link rel="manifest" href="/owner.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MVBRI Owner">
 <title>MVBRI / Owner</title>
 <meta name="referrer" content="no-referrer">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -38,6 +41,20 @@
 
 <section id="dashboard" class="hidden">
   <h1>MVBRI / Owner</h1><h2>Ride reservations</h2><p class="sub">Review incoming requests, confirm rides, or update reservation statuses.</p>
+  <section class="panel" aria-labelledby="ownerAlertTitle">
+    <h3 id="ownerAlertTitle">Request notifications</h3>
+    <p id="ownerAlertSummary" role="status" aria-live="polite"></p>
+    <div class="actions">
+      <button id="viewNewRequests" class="btn ghost" type="button">View requests</button>
+      <button id="enableOwnerAlerts" class="btn" type="button" disabled>Enable notifications</button>
+      <button id="testOwnerAlerts" class="btn ghost" type="button" disabled>Test background alert</button>
+      <button id="disableOwnerAlerts" class="btn ghost" type="button" disabled>Disable notifications</button>
+    </div>
+    <p id="ownerAlertStatus" class="status" role="status" aria-live="polite"></p>
+    <details><summary>Add the owner app to your phone</summary>
+      <p>On Samsung, open this owner page in Chrome and choose Add to Home screen from the menu. On iPhone, open it in Safari, tap Share, then Add to Home Screen. Open the saved MVBRI Owner app and enable notifications on each phone.</p>
+    </details>
+  </section>
   <div class="stats">
     <div class="stat"><small>New requests</small><strong id="count-new">0</strong></div>
     <div class="stat"><small>Confirmed</small><strong id="count-confirmed">0</strong></div>
@@ -255,6 +272,7 @@
 </section> 
 <p class="privacy">Customer booking information is confidential. Access this dashboard only on a trusted device, sign out when finished, and follow your privacy and record-retention practices.</p>
 </main>
+<script src="/assets/owner-notifications.js?v=1"></script>
 <script>
 const loginPanel=document.getElementById('loginPanel'), dashboard=document.getElementById('dashboard');
 const loginStatus=document.getElementById('loginStatus'), dashStatus=document.getElementById('dashStatus');
@@ -330,6 +348,8 @@ async function api(url,options={}) {
 }
 function showDashboard(show){
   ownerActive = show;
+  if (show) startOwnerNotifications();
+  else stopOwnerNotifications();
   logoutBtn.textContent='Sign out';
   if (!show) {
     mileageGeneration++;mileageResults.clear();allBookings=[];
@@ -1317,6 +1337,7 @@ async function restoreOwnerSession() {
     await api('/api/bookings');
     if (ownerActive || generation !== mileageGeneration) return;
     showDashboard(true);
+    if(new URLSearchParams(location.search).get('requests')==='new')document.getElementById('filter').value='new';
     await loadBookings();
   } catch (error) {
     if (error.status !== 401 && !ownerActive && generation === mileageGeneration) {
