@@ -5,6 +5,31 @@ import { decryptMessage, encryptMessage, hasCommunicationsKey } from "./communic
 const now = () => new Date().toISOString();
 const base64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
+async function preparePushResults(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS owner_push_results (
+    delivery_id TEXT PRIMARY KEY NOT NULL,
+    service_status INTEGER,
+    error_code TEXT,
+    updated_at TEXT NOT NULL
+  )`).run();
+}
+
+export async function lastOwnerPushTest(env, deviceId) {
+  if (!await ownerPushExists(env.DB)) return null;
+  const resultsExist = await env.DB.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'owner_push_results'"
+  ).first();
+  return env.DB.prepare(`
+    SELECT d.status, d.attempts, d.updated_at AS updatedAt,
+      ${resultsExist ? 'r.service_status' : 'NULL'} AS serviceStatus,
+      ${resultsExist ? 'r.error_code' : 'NULL'} AS errorCode
+    FROM owner_push_deliveries d
+    ${resultsExist ? 'LEFT JOIN owner_push_results r ON r.delivery_id = d.id' : ''}
+    WHERE d.subscription_id = ? AND d.event_key LIKE 'test:%'
+    ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1
+  `).bind(deviceId).first();
+}
+
 export async function ownerPushExists(db) {
   return Boolean(await db.prepare(
     "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'owner_push_subscriptions'"
@@ -89,7 +114,7 @@ export async function saveOwnerPush(env, input) {
   return id;
 }
 
-export async function queueOwnerPush(env, eventKey, payload, deviceId = null) {
+export async function queueOwnerPush(env, eventKey, payload, deviceId = null, { delay = false } = {}) {
   if (!hasCommunicationsKey(env) || !await ownerPushExists(env.DB)) return;
   const time = now();
   const devices = deviceId
@@ -98,14 +123,15 @@ export async function queueOwnerPush(env, eventKey, payload, deviceId = null) {
   for (const device of devices) {
     await env.DB.prepare(`
       INSERT OR IGNORE INTO owner_push_deliveries
-        (id, event_key, subscription_id, payload, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(crypto.randomUUID(), eventKey, device.id, JSON.stringify(payload), time, time).run();
+        (id, event_key, subscription_id, payload, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).bind(crypto.randomUUID(), eventKey, device.id, JSON.stringify(payload), delay ? 'scheduled' : 'pending', time, time).run();
   }
 }
 
 export async function drainOwnerPush(env) {
   if (!hasCommunicationsKey(env) || !await ownerPushExists(env.DB)) return;
+  await preparePushResults(env.DB);
   const keys = await env.DB.prepare("SELECT * FROM owner_push_keys WHERE id = 1").first();
   if (!keys) return;
   const { privateKey } = await decryptMessage(env, keys.private_key_ciphertext);
@@ -113,8 +139,12 @@ export async function drainOwnerPush(env) {
   const stale = new Date(Date.now() - 2 * 60 * 1000).toISOString();
   await env.DB.prepare(`
     UPDATE owner_push_deliveries SET status = 'expired', updated_at = ?
-    WHERE status IN ('pending', 'sending') AND created_at < ?
+    WHERE status IN ('scheduled', 'pending', 'sending') AND created_at < ?
   `).bind(time, new Date(Date.now() - 86400000).toISOString()).run();
+  await env.DB.prepare(`
+    UPDATE owner_push_deliveries SET status = 'pending'
+    WHERE status = 'scheduled' AND created_at <= ?
+  `).bind(new Date(Date.now() - 10000).toISOString()).run();
   await env.DB.prepare(`
     UPDATE owner_push_deliveries SET status = 'pending'
     WHERE status = 'sending' AND updated_at < ? AND attempts < 3
@@ -132,22 +162,41 @@ export async function drainOwnerPush(env) {
     `).bind(time, job.id).run();
     if (!claim.meta?.changes) return;
     let status = "failed";
+    let serviceStatus = null;
+    let errorCode = null;
+    let stage = "encryption";
     try {
       const subscription = validatePushSubscription(await decryptMessage(env, job.subscription_ciphertext));
       const request = await buildPushPayload({
         data: job.payload,
         options: { ttl: 86400, urgency: "high" }
       }, subscription, { subject: "mailto:mvbriofficial@gmail.com", publicKey: keys.public_key, privateKey });
+      stage = "connection";
       const response = await fetch(subscription.endpoint, {
         ...request, redirect: "error", signal: AbortSignal.timeout(10000)
       });
+      serviceStatus = response.status;
+      if (!response.ok) {
+        // Keep only a provider's short error identifier, never its raw response or credentials.
+        let reason;
+        try { reason = (await response.json()).reason; } catch {}
+        errorCode = typeof reason === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(reason)
+          ? reason : 'HTTP_' + response.status;
+      }
       if (response.status === 404 || response.status === 410) {
         await env.DB.prepare("DELETE FROM owner_push_subscriptions WHERE id = ?").bind(job.subscription_id).run();
       }
       status = response.ok ? "accepted" : (response.status === 429 || response.status >= 500) && job.attempts < 2 ? "pending" : "failed";
-    } catch {
+    } catch (error) {
+      errorCode = error.name === 'TimeoutError' || error.name === 'AbortError' ? 'send_timeout' : stage + '_error';
       status = job.attempts < 2 ? "pending" : "failed";
     }
+    await env.DB.prepare(`
+      INSERT INTO owner_push_results (delivery_id, service_status, error_code, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(delivery_id) DO UPDATE SET service_status = excluded.service_status,
+        error_code = excluded.error_code, updated_at = excluded.updated_at
+    `).bind(job.id, serviceStatus, errorCode, now()).run();
     await env.DB.prepare("UPDATE owner_push_deliveries SET status = ?, updated_at = ? WHERE id = ?")
       .bind(status, now(), job.id).run();
   }));

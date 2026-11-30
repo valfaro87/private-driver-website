@@ -1,7 +1,7 @@
 import { json, ownerSession, sameOrigin } from "../_lib/auth.js";
 import { excludeStoredBookings } from "../_lib/booking-storage.js";
 import { hasCommunicationsKey } from "../_lib/communications-crypto.js";
-import { ownerPushExists, prepareOwnerPush, saveOwnerPush, queueOwnerPush, drainOwnerPush, validatePushSubscription } from "../_lib/owner-push.js";
+import { ownerPushExists, prepareOwnerPush, saveOwnerPush, queueOwnerPush, drainOwnerPush, validatePushSubscription, lastOwnerPushTest } from "../_lib/owner-push.js";
 
 export async function onRequestGet({ request, env }) {
   if (!env.DB) return json({ error: "Notifications are unavailable." }, 503);
@@ -13,9 +13,11 @@ export async function onRequestGet({ request, env }) {
     `).first();
     const devices = await ownerPushExists(env.DB)
       ? (await env.DB.prepare("SELECT id FROM owner_push_subscriptions").all()).results || [] : [];
+    const deviceId = new URL(request.url).searchParams.get('device');
+    const lastTest = /^[a-f0-9]{64}$/.test(deviceId || '') ? await lastOwnerPushTest(env, deviceId) : null;
     return json({
       newCount: counts.new_count,
-      pushAvailable: hasCommunicationsKey(env), devices: devices.map(device => device.id)
+      pushAvailable: hasCommunicationsKey(env), devices: devices.map(device => device.id), lastTest
     });
   } catch {
     return json({ error: "Could not check owner notifications." }, 503);
@@ -60,12 +62,13 @@ export async function onRequestPost(context) {
     }
     if (!device) return json({ error: "Enable notifications on this device first." }, 409);
     const eventKey = "test:" + crypto.randomUUID();
+    // Save the test before acknowledging it, so an interrupted background task remains visible.
+    await queueOwnerPush(env, eventKey, {
+      title: "MVBRI · Test notification", body: "Notifications are connected on this device.",
+      tag: eventKey, url: "/owner"
+    }, device.id, { delay: body.delay === true });
     const deliverTest = async () => {
       if (body.delay === true) await new Promise(resolve => setTimeout(resolve, 10000));
-      await queueOwnerPush(env, eventKey, {
-        title: "MVBRI · Test notification", body: "Notifications are connected on this device.",
-        tag: eventKey, url: "/owner"
-      }, device.id);
       await drainOwnerPush(env);
     };
     if (body.delay === true && typeof context.waitUntil === "function") {

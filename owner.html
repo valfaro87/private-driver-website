@@ -51,6 +51,7 @@
       <button id="disableOwnerAlerts" class="btn ghost" type="button" disabled>Disable notifications</button>
     </div>
     <p id="ownerAlertStatus" class="status" role="status" aria-live="polite"></p>
+    <p id="ownerAlertDelivery" class="status" role="status" aria-live="polite"></p>
     <details><summary>Add the owner app to your phone</summary>
       <p>On Samsung, open this owner page in Chrome and choose Add to Home screen from the menu. On iPhone, open it in Safari, tap Share, then Add to Home Screen. Open the saved MVBRI Owner app and enable notifications on each phone.</p>
     </details>
@@ -272,7 +273,7 @@
 </section> 
 <p class="privacy">Customer booking information is confidential. Access this dashboard only on a trusted device, sign out when finished, and follow your privacy and record-retention practices.</p>
 </main>
-<script src="/assets/owner-notifications.js?v=1"></script>
+<script src="/assets/owner-notifications.js?v=2"></script>
 <script>
 const loginPanel=document.getElementById('loginPanel'), dashboard=document.getElementById('dashboard');
 const loginStatus=document.getElementById('loginStatus'), dashStatus=document.getElementById('dashStatus');

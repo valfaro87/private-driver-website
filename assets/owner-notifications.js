@@ -1,5 +1,6 @@
 const ownerAlertSummary = document.getElementById('ownerAlertSummary');
 const ownerAlertStatus = document.getElementById('ownerAlertStatus');
+const ownerAlertDelivery = document.getElementById('ownerAlertDelivery');
 const enableOwnerAlerts = document.getElementById('enableOwnerAlerts');
 const disableOwnerAlerts = document.getElementById('disableOwnerAlerts');
 const testOwnerAlerts = document.getElementById('testOwnerAlerts');
@@ -27,15 +28,23 @@ async function checkOwnerAlerts(generation) {
   if (!ownerActive || ownerAlertBusy || generation !== ownerAlertGeneration) return;
   ownerAlertBusy = true;
   try {
-    const result = await api('/api/owner-notifications');
+    const result = await api('/api/owner-notifications' + (ownerPushDevice ? '?device=' + ownerPushDevice : ''));
     if (!ownerActive || generation !== ownerAlertGeneration) return;
     ownerAlertSummary.textContent = result.newCount === 1 ? '1 new ride request' :
       result.newCount + ' new ride requests';
     ownerPushReady = Boolean(supportsOwnerPush() && Notification.permission === 'granted' &&
       ownerPushDevice && result.devices.includes(ownerPushDevice));
     if (ownerPushReady) {
-      ownerAlertStatus.textContent = 'Notifications are enabled on this device, including when the owner app is closed.';
+      ownerAlertStatus.textContent = 'This device is registered for notifications. Use Test background alert to verify delivery.';
     }
+    const test = result.lastTest;
+    ownerAlertDelivery.textContent = !test ? '' : test.status === 'accepted'
+      ? 'Last test: accepted by your notification service. If no alert appeared, check MVBRI Owner in your phone’s notification settings and check Focus / Do Not Disturb.'
+      : test.errorCode ? 'Last test: could not send (' + test.errorCode + ').'
+      : test.status === 'scheduled' || test.status === 'pending'
+        ? 'Last test: waiting to send. Reopen the owner app after 15 seconds to check the result.'
+        : test.status === 'sending' ? 'Last test: sending to your notification service.'
+        : 'Last test: ' + test.status + '.';
     renderOwnerAlertButtons();
   } catch (error) {
     if (ownerActive && generation === ownerAlertGeneration) ownerAlertStatus.textContent = error.message;
@@ -82,6 +91,7 @@ function stopOwnerNotifications() {
   ownerPushReady = false;
   ownerAlertSummary.textContent = '';
   ownerAlertStatus.textContent = '';
+  ownerAlertDelivery.textContent = '';
 }
 
 enableOwnerAlerts.addEventListener('click', async () => {
@@ -110,7 +120,7 @@ enableOwnerAlerts.addEventListener('click', async () => {
     if (!ownerActive || generation !== ownerAlertGeneration) return;
     ownerPushDevice = saved.id;
     ownerPushReady = true;
-    ownerAlertStatus.textContent = 'Notifications are enabled on this device. Use Test background alert to check them with the owner app closed.';
+    ownerAlertStatus.textContent = 'This device is registered. Use Test background alert to check delivery with the owner app closed.';
   } catch (error) {
     if (ownerActive && generation === ownerAlertGeneration) ownerAlertStatus.textContent = error.message || 'Could not enable notifications.';
   } finally {
@@ -146,6 +156,7 @@ testOwnerAlerts.addEventListener('click', async () => {
       ? 'A test is scheduled for 10 seconds from now. Close the owner app to check that it arrives.'
       : result.ok ? 'The test notification was accepted by your device’s notification service.'
       : 'The notification service has not accepted the test. Try again shortly.';
+    ownerAlertDelivery.textContent = '';
   } catch (error) {
     if (ownerActive) ownerAlertStatus.textContent = error.message;
   } finally {
@@ -162,4 +173,8 @@ document.getElementById('viewNewRequests').addEventListener('click', async () =>
 
 navigator.serviceWorker?.addEventListener('message', () => {
   if (ownerActive) checkOwnerAlerts(ownerAlertGeneration);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && ownerActive) checkOwnerAlerts(ownerAlertGeneration);
 });

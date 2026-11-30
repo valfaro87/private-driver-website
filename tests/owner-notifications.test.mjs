@@ -5,6 +5,8 @@ import { onRequestGet as notifications, onRequestPost as configure } from '../fu
 import { onRequestPost as createBooking } from '../functions/api/bookings.js';
 import { wakeOwnerPush, drainOwnerPush } from '../functions/_lib/owner-push.js';
 import { storeBooking } from '../functions/_lib/booking-storage.js';
+import { createECDH, createDecipheriv, hkdfSync } from 'node:crypto';
+import { buildPushPayload } from '../functions/_lib/web-push.js';
 
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const b64 = value => Buffer.from(value).toString('base64url');
@@ -122,4 +124,70 @@ test('push failures leave the booking saved, retry safely, and retire expired de
   assert.equal((await DB.prepare('SELECT COUNT(*) AS total FROM owner_push_subscriptions').first()).total, 0);
   const result = await config({ action: 'test', id: saved.id });
   assert.equal(result.status, 409);
+});
+
+test('a delayed iPhone test is saved before the response and reports Apple rejection without exposing credentials', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date('2026-11-30T20:00:00Z') });
+  const DB = database();
+  await fixture(DB);
+  const env = { DB, COMMUNICATIONS_ENCRYPTION_KEY: 'c'.repeat(64) };
+  const input = await subscription('apple');
+  input.endpoint = 'https://web.push.apple.com/test-device';
+  const saved = await (await configure({ env, request: request('/api/owner-notifications', {
+    action: 'subscribe', subscription: input
+  }, true) })).json();
+  let sends = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    sends++;
+    return Response.json({ reason: 'BadJwtToken', details: input.endpoint }, { status: 403 });
+  });
+  const background = [];
+  const response = await configure({ env, waitUntil: task => background.push(task),
+    request: request('/api/owner-notifications', { action: 'test', id: saved.id, delay: true }, true) });
+  assert.equal((await response.json()).status, 'scheduled');
+  assert.equal((await DB.prepare('SELECT status FROM owner_push_deliveries').first()).status, 'scheduled');
+  await drainOwnerPush(env);
+  assert.equal(sends, 0);
+  t.mock.timers.tick(10000);
+  await Promise.all(background);
+  assert.equal(sends, 1);
+  const latest = await (await notifications({ env,
+    request: request('/api/owner-notifications?device=' + saved.id, undefined, true) })).json();
+  assert.equal(latest.lastTest.status, 'failed');
+  assert.equal(latest.lastTest.serviceStatus, 403);
+  assert.equal(latest.lastTest.errorCode, 'BadJwtToken');
+  const serialized = JSON.stringify(latest);
+  assert.equal(serialized.includes(input.endpoint), false);
+  assert.equal(serialized.includes(input.keys.auth), false);
+  assert.equal((await notifications({ env,
+    request: request('/api/owner-notifications?device=' + saved.id) })).status, 401);
+});
+
+test('the encrypted payload decrypts with independent RFC 8291 receiver primitives', async () => {
+  const receiver = createECDH('prime256v1');
+  const receiverPublic = receiver.generateKeys();
+  const auth = crypto.getRandomValues(new Uint8Array(16));
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const message = { title: 'MVBRI · Test notification', body: 'Notifications are connected on this device.' };
+  const { body } = await buildPushPayload({ data: JSON.stringify(message) }, {
+    endpoint: 'https://web.push.apple.com/test-device', keys: { p256dh: b64(receiverPublic), auth: b64(auth) }
+  }, { subject: 'mailto:mvbriofficial@gmail.com',
+    publicKey: b64(await crypto.subtle.exportKey('raw', keys.publicKey)),
+    privateKey: (await crypto.subtle.exportKey('jwk', keys.privateKey)).d });
+  const payload = Buffer.from(body);
+  const salt = payload.subarray(0, 16);
+  const senderPublic = payload.subarray(21, 21 + payload[20]);
+  const secret = receiver.computeSecret(senderPublic);
+  const ikm = hkdfSync('sha256', secret, auth,
+    Buffer.concat([Buffer.from('WebPush: info\0'), receiverPublic, senderPublic]), 32);
+  const key = hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12);
+  const encrypted = payload.subarray(21 + payload[20]);
+  const decipher = createDecipheriv('aes-128-gcm', Buffer.from(key), Buffer.from(nonce));
+  decipher.setAuthTag(encrypted.subarray(-16));
+  const padded = Buffer.concat([decipher.update(encrypted.subarray(0, -16)), decipher.final()]);
+  let end = padded.length - 1;
+  while (padded[end] === 0) end--;
+  assert.equal(padded[end], 2);
+  assert.deepEqual(JSON.parse(padded.subarray(0, end).toString()), message);
 });
