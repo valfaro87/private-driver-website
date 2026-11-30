@@ -1,4 +1,4 @@
-import { buildPushPayload } from "@block65/webcrypto-web-push";
+import { buildPushPayload } from "./web-push.js";
 import { sha256Hex } from "./auth.js";
 import { decryptMessage, encryptMessage, hasCommunicationsKey } from "./communications-crypto.js";
 
